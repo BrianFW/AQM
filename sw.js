@@ -1,7 +1,7 @@
 // Service worker: caches the app shell so the dashboard opens instantly
 // (and offline, showing its last layout). Data requests always go to the
 // network — nothing from Apps Script is cached here.
-const CACHE = 'air-monitor-v1';
+const CACHE = 'air-monitor-v2';   // bump when index.html changes
 const SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-180.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
