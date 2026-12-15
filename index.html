@@ -115,6 +115,18 @@ select { padding-right: 28px; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--ink-2); font-size: 12px; margin-top: 6px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
 
+/* Pollen card */
+.pollen { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.pollen .pt { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; }
+.pollen .pt .k { color: var(--ink-2); font-size: 12px; }
+.pollen .pt .v { font-size: 22px; font-weight: 700; }
+.pollen .pt .l { font-size: 12px; font-weight: 600; }
+.pollen .p0, .pollen .p1, .pollen .p2 { color: var(--good-ink); }
+.pollen .p3 { color: #7a5300; }
+.pollen .p4, .pollen .p5 { color: var(--crit); }
+@media (prefers-color-scheme: dark) { .pollen .p3 { color: var(--warn); } }
+.pollen-note { color: var(--ink-2); font-size: 13px; margin-top: 10px; }
+
 /* Lists */
 .list { list-style: none; margin: 0; padding: 0; }
 .list li { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--grid); }
@@ -214,6 +226,13 @@ select { padding-right: 28px; }
     <h2>Right now</h2>
     <div class="tiles" id="tiles"></div>
     <div class="status" id="status" style="margin-top:14px"></div>
+  </section>
+
+  <!-- Pollen (Google Pollen API, fetched ~8 am and ~5 pm) -->
+  <section class="card hidden" id="pollenCard">
+    <h2 id="pollenTitle">Pollen today</h2>
+    <div class="pollen" id="pollenToday"></div>
+    <div class="pollen-note" id="pollenNote"></div>
   </section>
 
   <!-- Episode button -->
@@ -321,7 +340,7 @@ select { padding-right: 28px; }
    ====================================================================== */
 const CONFIG = {
   // Apps Script web-app URL (Deploy > Manage deployments > Web app URL)
-  SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbzsu4qeTQrEKrJMD0porIyRXoI81UF5Pv3Cnye5rq4tGVHZjIdeQtD_LEzoqCZX6IIyYA/exec',
+  SCRIPT_URL: 'https://script.google.com/macros/s/PASTE_DEPLOYMENT_ID_HERE/exec',
   REFRESH_MS: 5 * 60 * 1000,     // auto-refresh while the page is open
   STALE_MIN: 25,                 // "last reading" older than this is flagged
 };
@@ -341,6 +360,11 @@ const METRICS = {
   tf:   { label: 'Temperature',     unit: '°F',    dp: 0 },
 };
 const TILE_ORDER = ['pm25', 'pm10', 'voc', 'nox', 'co2', 'rh', 'tf'];
+// Only in the Daily chart: pollen is one forecast value per day (0-5).
+const DAILY_ONLY = {
+  pollen: { label: 'Pollen (0–5)', unit: '', dp: 0 },
+};
+const POLLEN_WORDS = ['None', 'Very low', 'Low', 'Moderate', 'High', 'Very high'];
 
 /* ======================================================================
    State
@@ -449,12 +473,14 @@ function render() {
   drawTrend();
   drawDaily();
   renderEpisodes();
+  renderPollen();
   renderAlerts();
   $('footer').textContent = `${st.device || ''} ${st.fw ? 'fw ' + st.fw : ''} · ${data.series.length} readings loaded`;
 }
 
-function metricOptions(sel, current) {
-  sel.innerHTML = Object.keys(METRICS).map(k => `<option value="${k}" ${k === current ? 'selected' : ''}>${METRICS[k].label}</option>`).join('');
+function metricOptions(sel, current, extra) {
+  const all = Object.assign({}, METRICS, extra || {});
+  sel.innerHTML = Object.keys(all).map(k => `<option value="${k}" ${k === current ? 'selected' : ''}>${all[k].label}</option>`).join('');
 }
 
 /* ---------- Sparkline under the hero (last 24 h of nc05) ---------- */
@@ -576,22 +602,27 @@ function drawTrend() {
 function drawDaily() {
   const svg = $('daily');
   const { W, H, pad } = chartFrame(svg);
-  const m = METRICS[dailyMetric];
+  const isPollen = dailyMetric === 'pollen';
+  const m = METRICS[dailyMetric] || DAILY_ONLY[dailyMetric];
   const days = { '7d': 7, '30d': 30, '90d': 90 }[dailyRange];
-  const rows = (data.daily || []).slice(-days);
+  // Pollen: a bar from 0 up to the day's highest of tree/grass/weed
+  const pv = r => r.pollen ? Math.max(r.pollen.tree || 0, r.pollen.grass || 0, r.pollen.weed || 0) : null;
+  const rows = (data.daily || []).slice(-days).map(r =>
+    isPollen ? Object.assign({}, r, { pollen3: r.pollen ? [0, pv(r), pv(r)] : null }) : r);
+  const key = isPollen ? 'pollen3' : dailyMetric;
   const hi = m.limit && limitFor(m.limit);
   const lo = m.limitLow && limitFor(m.limitLow);
   const n = Math.max(rows.length, days);
   const slot = (W - pad.l - pad.r) / n;
   const xi = i => pad.l + slot * (i + 0.5);
-  const vals = rows.map(r => r[dailyMetric]).filter(Boolean);
+  const vals = rows.map(r => r[key]).filter(Boolean);
   let maxV = Math.max(...vals.map(v => v[1]), hi && hi.on ? hi.value * 1.1 : 0, 1);
-  const yMax = dailyMetric === 'rh' ? 100 : niceMax(maxV);
+  const yMax = dailyMetric === 'rh' ? 100 : isPollen ? 5 : niceMax(maxV);
   const y = v => pad.t + (1 - v / yMax) * (H - pad.t - pad.b);
   let out = '';
-  yTicks(yMax).forEach(v => {
+  (isPollen ? [0, 1, 2, 3, 4, 5] : yTicks(yMax)).forEach(v => {
     out += `<line class="grid" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/>
-            <text x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end">${fmtNum(v, yMax < 10 ? 1 : 0)}</text>`;
+            <text x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end">${fmtNum(v, isPollen || yMax >= 10 ? 0 : 1)}</text>`;
   });
   out += `<line class="axis" x1="${pad.l}" x2="${W - pad.r}" y1="${y(0)}" y2="${y(0)}"/>`;
   [hi, lo].forEach(l => {
@@ -601,13 +632,15 @@ function drawDaily() {
   const labelEvery = days === 7 ? 1 : days === 30 ? 5 : 15;
   const offset = n - rows.length;            // right-align when fewer days than the range
   rows.forEach((r, i) => {
-    const v = r[dailyMetric], cx = xi(i + offset);
+    const v = r[key], cx = xi(i + offset);
     const d = new Date(r.date + 'T12:00:00');
     if (i % labelEvery === 0 || days === 7) out += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${days === 7 ? fDay.format(d).split(',')[0] : (d.getMonth() + 1) + '/' + d.getDate()}</text>`;
     if (!v) return;
     const [mn, mx, av] = v;
     const top = y(Math.min(mx, yMax)), bot = y(mn);
-    const tip = `${fDay.format(d)}: low ${fmtNum(mn, m.dp)}, high ${fmtNum(mx, m.dp)}, avg ${fmtNum(av, m.dp)} ${m.unit}`;
+    const tip = isPollen
+      ? `${fDay.format(d)} (${r.pollen.loc}): tree ${r.pollen.tree}, grass ${r.pollen.grass}, weed ${r.pollen.weed} — ${POLLEN_WORDS[mx] || ''}${r.pollen.plants ? ' · ' + r.pollen.plants : ''}`
+      : `${fDay.format(d)}: low ${fmtNum(mn, m.dp)}, high ${fmtNum(mx, m.dp)}, avg ${fmtNum(av, m.dp)} ${m.unit}`;
     out += `<g><title>${esc(tip)}</title>
       <rect class="range" x="${cx - barW / 2}" y="${top}" width="${barW}" height="${Math.max(2, bot - top)}" rx="3"/>
       <circle class="avg" cx="${cx}" cy="${y(av)}" r="3.5"/>
@@ -624,7 +657,30 @@ function drawDaily() {
     out += `<line class="ep" x1="${cx}" x2="${cx}" y1="${pad.t}" y2="${y(0)}" opacity=".7"/><circle class="ep-dot" cx="${cx}" cy="${pad.t}" r="4"><title>Episode ${fDayTime.format(e.epoch*1000)}${e.note ? ': ' + esc(e.note) : ''}</title></circle>`;
   });
   if (!rows.length) out += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">No readings yet</text>`;
+  else if (isPollen && !vals.length) out += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">No pollen data yet</text>`;
   svg.innerHTML = out;
+}
+
+/* ---------- Pollen card ---------- */
+function renderPollen() {
+  const P = data.pollen;
+  const card = $('pollenCard');
+  if (!P || (!P.today && !P.tomorrow)) { card.classList.add('hidden'); return; }
+  card.classList.remove('hidden');
+  // Today is the headline; tomorrow's forecast is the line underneath.
+  const t = P.today || P.tomorrow;
+  $('pollenTitle').textContent = (P.today ? 'Pollen today' : 'Pollen tomorrow') + ' · ' + P.loc;
+  const box = (k, v, lvl) => `<div class="pt"><div class="k">${k}</div>
+    <div class="v p${v}">${v}</div><div class="l p${v}">${esc(lvl || POLLEN_WORDS[v] || '')}</div></div>`;
+  $('pollenToday').innerHTML = box('Tree', t.tree, t.treeLvl) + box('Grass', t.grass, t.grassLvl) + box('Weed', t.weed, t.weedLvl);
+  const parts = [];
+  if (t.plants) parts.push('Main sources: ' + esc(t.plants));
+  if (P.today && P.tomorrow) {
+    const m = Math.max(P.tomorrow.tree, P.tomorrow.grass, P.tomorrow.weed);
+    parts.push(`Tomorrow: ${POLLEN_WORDS[m] || m} (tree ${P.tomorrow.tree}, grass ${P.tomorrow.grass}, weed ${P.tomorrow.weed})`);
+  }
+  parts.push('Google pollen forecast, 0–5 scale.');
+  $('pollenNote').innerHTML = parts.join('<br>');
 }
 
 /* ---------- Lists ---------- */
@@ -635,8 +691,10 @@ function renderEpisodes() {
     const snap = e.snapshot === 'complete'
       ? `Before: PM2.5 avg ${fmtNum(e.pm25avg, 1)} (peak ${fmtNum(e.pm25peak, 1)}) · particles ${fmtNum(e.nc05avg)} · VOC ${fmtNum(e.vocMax)} · NOx ${fmtNum(e.noxMax)} · CO₂ ${fmtNum(e.co2Max)} · RH ${fmtNum(e.rhAvg)}%${e.location ? ' · ' + esc(e.location) : ''}`
       : e.snapshot === 'pending' ? 'Air readings will fill in when the monitor next uploads.' : 'No readings around this time.';
+    const pol = (e.pollenTree !== '' && e.pollenTree !== undefined && e.pollenTree !== null)
+      ? `<small>Pollen that day: tree ${e.pollenTree}, grass ${e.pollenGrass}, weed ${e.pollenWeed}${e.pollenPlants ? ' (' + esc(e.pollenPlants) + ')' : ''}</small>` : '';
     return `<li><span class="t">${fDayTime.format(e.epoch * 1000)}</span>
-      <div class="m"><span class="badge sev${e.severity}">${sev}</span> ${esc(e.note || '')}<small>${snap}</small>
+      <div class="m"><span class="badge sev${e.severity}">${sev}</span> ${esc(e.note || '')}<small>${snap}</small>${pol}
       <button class="linkbtn" data-del="${e.epoch}" style="font-size:12px;margin-top:3px">Delete</button></div></li>`;
   }).join('') : '<li class="empty">No episodes logged. Use the button above when symptoms start.</li>';
   $('episodes').querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
@@ -686,7 +744,7 @@ async function tryPin() {
 function start() {
   $('gate').classList.add('hidden'); $('app').classList.remove('hidden');
   metricOptions($('trendMetric'), trendMetric);
-  metricOptions($('dailyMetric'), dailyMetric);
+  metricOptions($('dailyMetric'), dailyMetric, DAILY_ONLY);
   load();
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => load(true), CONFIG.REFRESH_MS);
